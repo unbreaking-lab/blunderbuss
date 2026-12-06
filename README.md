@@ -217,7 +217,7 @@ fn main() {
 - [ ] Create [eval suite](https://hamel.dev/blog/posts/evals-faq/) for security of built-in tools.
 - [ ] Create "tedium bench" benchmark to see how well different models perform on tasks people would find tedious and uninteresting, partially to find out how small a model can be used for such tasks.
 - [ ] Add ability to read web pages at explicitly allowed URLs.
-- [ ] Test Windows and Mac compatibility (they ought to work with `cargo install` but they haven't been tested).
+- [ ] Test Windows and Mac compatibility (`cargo install` would work but `sh -c` is used so blunderbuss itself wouldn't work).
 - [ ] Other installation paths than `cargo`.
 - [ ] Change `model` to allow a list of models that will be rotated through when rate limits are hit.
 - [ ] Create "watch subcommand" that is built to babysit long-running processes such as CI jobs.
