@@ -2,7 +2,7 @@
 name = "blunderbuss"
 description = "The non-toxic LLM coding harness. The major LLM coding harnesses are dark patterns all the way down. Blunderbuss is designed as if your safety and cognition actually matter."
 keywords = ["llm-harness", "coding-harness", "non-toxic", "safety-first"]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 license-file = "LICENSE"
 homepage = "https://blainehansen.me/post/blunderbuss/"

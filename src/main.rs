@@ -15,10 +15,13 @@ async fn main() -> anyhow::Result<()> {
 	// 	// .with_max_level(tracing::Level::DEBUG)
 	// 	.init();
 
+	init_if_no_instructions_file().await?;
+
 	tokio::select! {
 		result = tokio::signal::ctrl_c() => {
 			println!("ctrl+c received, popping the temp git checkpoint commit if there is one");
-			let _ = hard_reset_and_pop_checkpoint_commit().await;
+			let _ = hard_reset().await;
+			let _ = pop_checkpoint_commit().await;
 			result?
 		},
 		result = chat_loop() => {
@@ -28,7 +31,8 @@ async fn main() -> anyhow::Result<()> {
 				},
 				Err(err) => {
 					println!("some error encountered, popping the temp git checkpoint commit if there is one");
-					let _ = hard_reset_and_pop_checkpoint_commit().await;
+					let _ = hard_reset().await;
+					let _ = pop_checkpoint_commit().await;
 					return Err(err);
 				},
 			}
@@ -36,6 +40,46 @@ async fn main() -> anyhow::Result<()> {
 	}
 
 	Ok(())
+}
+
+async fn init_if_no_instructions_file() -> anyhow::Result<()> {
+	if !tokio::fs::try_exists("blunderbuss.local.md").await? {
+		let choice = inquire::Confirm::new("You don't have a blunderbuss.local.md file, which is the whole way blunderbuss works! Would you like me to create a template one for you?")
+			.with_default(true)
+			.prompt().context("there was some issue with the inquire library?")?;
+
+		if choice {
+			let template_local_file = include_str!("./blunderbuss.template.md");
+			tokio::fs::write("blunderbuss.local.md", template_local_file).await?;
+
+		}
+		else {
+			println!("Okay, not creating a template file for you, but here's the raw template if you want to copy it yourself.");
+			println!(include_str!("./blunderbuss.template.md"));
+		}
+	}
+	else {
+		return Ok(())
+	}
+
+	let blunderbuss_config_path = get_blunderbuss_config_path();
+	if !tokio::fs::try_exists(&blunderbuss_config_path).await? {
+		let choice = inquire::Confirm::new("You also don't have a ~/.blunderbuss.config.yml. Same question, would you like me to create a template one?")
+			.with_default(false)
+			.prompt().context("there was some issue with the inquire library?")?;
+
+		if choice {
+			let template_local_file = include_str!("./blunderbuss.config.template.yml");
+			tokio::fs::write(blunderbuss_config_path, template_local_file).await?;
+
+		}
+		else {
+			println!("Okay, not creating a template file for you, but here's the raw template if you want to copy it yourself.");
+			println!(include_str!("./blunderbuss.config.template.yml"));
+		}
+	}
+
+	Err(anyhow::anyhow!("Okay! Exiting for now so you can fully set up those files."))
 }
 
 #[derive(Debug)]
@@ -81,9 +125,9 @@ async fn create_new_chat(
 		.unwrap_or(DEFAULT_MAXTURNS);
 
 	const DEFAULT_MAX_TIMES: usize = 10;
-  let max_retry_times = max_retry_times
-  	.or(default_max_retry_times)
-  	.unwrap_or(DEFAULT_MAX_TIMES);
+	let max_retry_times = max_retry_times
+		.or(default_max_retry_times)
+		.unwrap_or(DEFAULT_MAX_TIMES);
 	const DEFAULT_MIN_DELAY: u64 = 5;
 	let min_retry_delay = min_retry_delay
 		.or(default_min_retry_delay)
@@ -175,8 +219,12 @@ struct UserConfig {
 	api_keys: Option<HashMap<String, String>>,
 }
 
+fn get_blunderbuss_config_path() -> std::path::PathBuf {
+	std::env::home_dir().unwrap_or("~/".into()).join(".blunderbuss.config.yml")
+}
+
 async fn try_blunderbuss_config() -> anyhow::Result<UserConfig> {
-	let blunderbuss_config_path = std::env::home_dir().unwrap_or("~/".into()).join(".blunderbuss.config.yml");
+	let blunderbuss_config_path = get_blunderbuss_config_path();
 	if !tokio::fs::try_exists(&blunderbuss_config_path).await.unwrap_or(false) {
 		return Ok(UserConfig::default())
 	}
@@ -294,20 +342,21 @@ async fn chat_loop() -> anyhow::Result<()> {
 			},
 			NOPE_REVERT => {
 				// revert and hard reset
-				hard_reset_and_pop_checkpoint_commit().await?;
+				let _ = hard_reset().await;
+				let _ = pop_checkpoint_commit().await;
 				// stop trying, the user doesn't want to bother
 				break;
 			},
 			TRY_AGAIN_ANEW => {
 				// this tries again and rereads blunderbuss.local.md
-				hard_reset_and_pop_checkpoint_commit().await?;
+				hard_reset().await?;
 				(p, chat_req, client) = create_new_chat(&log_writer).await?;
 				turn = 0;
 				continue;
 			},
 			// TRY_AGAIN_FROM_HERE => {
 			// 	// this tries again with the context we already have
-			// 	hard_reset_and_pop_checkpoint_commit().await?;
+			// 	hard_reset().await?;
 			// 	let msg = genai::chat::ChatMessage::user(
 			// 		"I'm unsatisfied with that attempt. everything has been reverted, try again",
 			// 	);
@@ -391,19 +440,17 @@ async fn push_checkpoint_commit() -> anyhow::Result<()> {
 }
 /// get rid of the blunderbuss checkpoint commit so that the changes made by the llm are mixed in with the ones the user had previously
 async fn pop_checkpoint_commit() -> anyhow::Result<()> {
-	tokio::process::Command::new("sh").arg("-c")
-		.arg(r#"if [[ $(git log -1 --pretty=%s) == "--blunderbuss-checkpoint--" ]]; then git reset HEAD~1; fi"#)
+	let _ = tokio::process::Command::new("sh").arg("-c")
+		.arg(r#"if [ $(git log -1 --pretty=%s) = "--blunderbuss-checkpoint--" ]; then git reset HEAD~1; fi"#)
 		.output().await?.demand_status_success("failed to remove blunderbuss checkpoint")?;
 
 	Ok(())
 }
 /// remove all changes blunderbuss made and get rid of the blunderbuss checkpoint commit if there is one
-async fn hard_reset_and_pop_checkpoint_commit() -> anyhow::Result<()> {
-	tokio::process::Command::new("sh").arg("-c")
-		.arg(r#"if [[ $(git log -1 --pretty=%s) == "--blunderbuss-checkpoint--" ]]; then git reset --hard HEAD && git clean -fd; fi"#)
+async fn hard_reset() -> anyhow::Result<()> {
+	let _ = tokio::process::Command::new("sh").arg("-c")
+		.arg(r#"if [ $(git log -1 --pretty=%s) = "--blunderbuss-checkpoint--" ]; then git reset --hard HEAD && git clean -fd; fi"#)
 		.output().await?.demand_status_success("failed to reset blunderbuss's changes")?;
-
-	pop_checkpoint_commit().await?;
 
 	Ok(())
 }
