@@ -211,7 +211,8 @@ fn main() {
 
 ## Roadmap
 
-- [ ] Add "init" behaviors to create configs if they don't exist.
+- [X] Add "init" behaviors to create configs if they don't exist.
+- [ ] Add dedicated `init` subcommand.
 - [ ] Add `allow` and `deny` to task config, to change file-level permissions rather than only using `.gitignore`.
 - [ ] Create [eval suite](https://hamel.dev/blog/posts/evals-faq/) for security of built-in tools.
 - [ ] Create "tedium bench" benchmark to see how well different models perform on tasks people would find tedious and uninteresting, partially to find out how small a model can be used for such tasks.
