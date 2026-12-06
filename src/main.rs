@@ -189,13 +189,14 @@ async fn try_blunderbuss_config() -> anyhow::Result<UserConfig> {
 }
 
 async fn chat_loop() -> anyhow::Result<()> {
+	push_checkpoint_commit().await?;
+
 	let log_writer = LogWriter::spawn_new().await?;
 
 	let (mut p, mut chat_req, mut client) = create_new_chat(&log_writer).await?;
 
 	let mut turn = 0;
 	let mut ran_out_of_turns = false;
-	push_checkpoint_commit().await?;
 	loop {
 		if turn >= p.maxturns {
 			ran_out_of_turns = true;
@@ -389,7 +390,6 @@ async fn push_checkpoint_commit() -> anyhow::Result<()> {
 	Ok(())
 }
 /// get rid of the blunderbuss checkpoint commit so that the changes made by the llm are mixed in with the ones the user had previously
-/// if there isn't a blunderbuss commit the status of the commit will be unsuccessful, but that's fine
 async fn pop_checkpoint_commit() -> anyhow::Result<()> {
 	tokio::process::Command::new("sh").arg("-c")
 		.arg(r#"if [[ $(git log -1 --pretty=%s) == "--blunderbuss-checkpoint--" ]]; then git reset HEAD~1; fi"#)
@@ -400,7 +400,7 @@ async fn pop_checkpoint_commit() -> anyhow::Result<()> {
 /// remove all changes blunderbuss made and get rid of the blunderbuss checkpoint commit if there is one
 async fn hard_reset_and_pop_checkpoint_commit() -> anyhow::Result<()> {
 	tokio::process::Command::new("sh").arg("-c")
-		.arg(r#"git reset --hard HEAD && git clean -fd"#)
+		.arg(r#"if [[ $(git log -1 --pretty=%s) == "--blunderbuss-checkpoint--" ]]; then git reset --hard HEAD && git clean -fd; fi"#)
 		.output().await?.demand_status_success("failed to reset blunderbuss's changes")?;
 
 	pop_checkpoint_commit().await?;

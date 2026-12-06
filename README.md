@@ -216,7 +216,7 @@ fn main() {
 - [ ] Create [eval suite](https://hamel.dev/blog/posts/evals-faq/) for security of built-in tools.
 - [ ] Create "short range task" benchmark to determine how small of models can complete manageably sized tasks.
 - [ ] Add ability to read web pages at explicitly allowed URLs.
-- [ ] Windows and Mac compatibility.
+- [ ] Test Windows and Mac compatibility (they ought to work with `cargo install` but they haven't been tested).
 - [ ] Other installation paths than `cargo`.
 - [ ] Change `model` to allow a list of models that will be rotated through when rate limits are hit.
 - [ ] Create "watch subcommand" that is built to babysit long-running processes such as CI jobs.
