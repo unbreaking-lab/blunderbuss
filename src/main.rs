@@ -197,13 +197,21 @@ async fn create_new_chat(
 			None => Ok(None),
 		}
 	});
+
+	let mut headers = reqwest::header::HeaderMap::new();
+	headers.insert("user-agent", http::HeaderValue::from_str(&format!("blunderbuss/{}", env!("CARGO_PKG_VERSION")))?);
+	let encoded_req = serde_json::to_vec(&chat_req)?;
+	let session_id = twox_hash::xxhash3_128::Hasher::oneshot(encoded_req.as_slice());
+	headers.insert("x-opencode-session", http::HeaderValue::from_str(&format!("{:032x}", session_id))?);
+
 	let client = genai::Client::builder()
+		.with_web_config(genai::WebConfig::default().with_default_headers(headers))
 		.with_auth_resolver(auth_resolver)
 		.build()?;
 
 	let instructions = ChatParams {
-		 model, maxturns, max_retry_times, min_retry_delay, max_retry_delay,
-		 shell_tools, check_command, path_env, ready_command,
+		model, maxturns, max_retry_times, min_retry_delay, max_retry_delay,
+		shell_tools, check_command, path_env, ready_command,
 	};
 	Ok((instructions, chat_req, client))
 }
