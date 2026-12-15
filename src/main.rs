@@ -198,16 +198,17 @@ async fn create_new_chat(
 		}
 	});
 
-	let mut headers = reqwest::header::HeaderMap::new();
-	headers.insert("user-agent", http::HeaderValue::from_str(&format!("blunderbuss/{}", env!("CARGO_PKG_VERSION")))?);
-	let encoded_req = serde_json::to_vec(&chat_req)?;
-	let session_id = twox_hash::xxhash3_128::Hasher::oneshot(encoded_req.as_slice());
-	headers.insert("x-opencode-session", http::HeaderValue::from_str(&format!("{:032x}", session_id))?);
-
-	let client = genai::Client::builder()
-		.with_web_config(genai::WebConfig::default().with_default_headers(headers))
-		.with_auth_resolver(auth_resolver)
-		.build()?;
+	let mut client = genai::Client::builder().with_auth_resolver(auth_resolver);
+	// this is janky and I'd rather have some "resolver" system or what have you, but genai doesn't support that
+	if model.starts_with("opencode_go::") {
+		let mut headers = reqwest::header::HeaderMap::new();
+		headers.insert("user-agent", http::HeaderValue::from_str(&format!("blunderbuss/{}", env!("CARGO_PKG_VERSION")))?);
+		let encoded_req = serde_json::to_vec(&chat_req)?;
+		let session_id = twox_hash::xxhash3_128::Hasher::oneshot(encoded_req.as_slice());
+		headers.insert("x-opencode-session", http::HeaderValue::from_str(&format!("{:032x}", session_id))?);
+		client = client.with_web_config(genai::WebConfig::default().with_default_headers(headers));
+	}
+	let client = client.build()?;
 
 	let instructions = ChatParams {
 		model, maxturns, max_retry_times, min_retry_delay, max_retry_delay,

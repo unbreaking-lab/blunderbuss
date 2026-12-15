@@ -1,7 +1,7 @@
 ---
 # TODO pick a provider and model and get the auth set up
 # https://github.com/unbreaking-lab/blunderbuss#model-resolution-and-auth
-# model: gemini::gemini-3.5-flash-lite
+# model: opencode_go::glm-5.3-flash
 # tools:
 # - git diff
 # - git log
