@@ -6,6 +6,8 @@
 
 ![king k rool with blunderbuss](https://blainehansen.me/assets/img/krool-blunderbuss.1ae5aedf.jpg)
 
+[![Crates.io Version](https://img.shields.io/crates/v/blunderbuss?style=flat-square)](https://crates.io/crates/blunderbuss)
+
 `blunderbuss` is a coding harness that acknowledges LLMs are dangerous, not just because they often [take unexpected destructive action](https://airisk.mit.edu/ai-incident-tracker/incident-timeline), but because they're cognitively toxic. They [encourage cognitive debt](https://www.mdpi.com/2075-4698/15/1/6), [push you towards mediocrity](https://archive.is/OPObK), [encourage your delusions](https://www.science.org/doi/10.1126/science.aec8352), and [gaslight you when you push back](https://www.hbs.edu/ris/Publication%20Files/26-021_8db29bd1-04ed-4e98-86de-d286721afc7a.pdf).
 
 If you want a full discussion of the philosophy and design of `blunderbuss`, read this blog post:
