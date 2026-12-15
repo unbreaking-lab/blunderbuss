@@ -333,9 +333,10 @@ async fn chat_loop() -> anyhow::Result<()> {
 		const LOOKS_GOOD: &'static str = "looks good (will remove the blunderbuss checkpoint commit and mix blunderbuss's changes in with yours)";
 		const NOPE_REVERT: &'static str = "nope revert (will *hard* git reset and remove the blunderbuss checkpoint commit)";
 		const TRY_AGAIN_ANEW: &'static str = "try again (will *hard* git reset and start a new chat from blunderbuss.local.md)";
+		const LEAVE_IT: &'static str = "leave it (do nothing and exit, leaving changes and the blunderbuss checkpoint commit)";
 		// const TRY_AGAIN_FROM_HERE: &'static str = "try again (continue from this existing context)";
 		// let options: Vec<&str> = vec![LOOKS_GOOD, NOPE_REVERT, TRY_AGAIN_ANEW, TRY_AGAIN_FROM_HERE];
-		let options: Vec<&str> = vec![LOOKS_GOOD, NOPE_REVERT, TRY_AGAIN_ANEW];
+		let options: Vec<&str> = vec![LOOKS_GOOD, NOPE_REVERT, TRY_AGAIN_ANEW, LEAVE_IT];
 		let page_size = options.len();
 
 		let choice = inquire::Select::new("How's that?", options)
@@ -362,6 +363,13 @@ async fn chat_loop() -> anyhow::Result<()> {
 				(p, chat_req, client) = create_new_chat(&log_writer).await?;
 				turn = 0;
 				continue;
+			},
+			LEAVE_IT => {
+				// stop trying, the user wants to look at things in their own way and is fine with the checkpoint commit
+				println!("sounds good! leaving the checkpoint commit and exiting");
+				// println!("if you want to remove the checkpoint commit, you can run this command:");
+				// println!(r#"sh -c 'if [ $(git log -1 --pretty=%s) = "--blunderbuss-checkpoint--" ]; then git reset HEAD~1; fi'"#);
+			break;
 			},
 			// TRY_AGAIN_FROM_HERE => {
 			// 	// this tries again with the context we already have

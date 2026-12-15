@@ -41,6 +41,7 @@ blb
 > looks good
 > nope revert
 > try again
+> leave it
 ```
 
 The raw transcript of the LLM chat will be output to `blunderbuss.output.local.yml`, in case you want to see what's happening under the hood.
