@@ -25,10 +25,15 @@ If you want a full discussion of the philosophy and design of `blunderbuss`, rea
 
 ## Usage
 
-Install using `cargo`:
+Install using `cargo`, `homebrew`, or an installer script set up by [`cargo-dist`](https://axodotdev.github.io/cargo-dist/book/installers/shell.html):
 
 ```sh
+cargo binstall blunderbuss # if you have it
 cargo install blunderbuss
+
+brew install blunderbuss
+
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/unbreaking-lab/blunderbuss/releases/latest/download/blunderbuss-installer.sh | sh
 ```
 
 `blunderbuss` always reads `blunderbuss.local.md` to get its instructions (putting `*.local.*` in your `.gitignore` is probably a good idea), and is invoked as `blb`.
@@ -215,7 +220,7 @@ fn main() {
 ## Roadmap
 
 - [X] Add "init" behaviors to create configs if they don't exist.
-- [ ] Other installation paths than `cargo` ([`cargo-dist`](https://axodotdev.github.io/cargo-dist/book/introduction.html)).
+- [X] Other installation paths than `cargo` ([`cargo-dist`](https://axodotdev.github.io/cargo-dist/book/introduction.html)).
 - [ ] Rework grep tool to use [`grep` crate](https://docs.rs/grep/latest/grep/).
 - [ ] Add `allow` and `deny` to task config, to change file-level permissions rather than only using `.gitignore`.
 - [ ] Add `tree` or `ls`-like tools that respect ignore rules.

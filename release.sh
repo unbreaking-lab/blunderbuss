@@ -2,6 +2,8 @@
 # release SEMVER_PORTION: _status_clean build integration_test
 set -euxo pipefail
 
+cargo test
+
 # cargo bump {{SEMVER_PORTION}}
 cargo bump patch
 cargo update -p blunderbuss
