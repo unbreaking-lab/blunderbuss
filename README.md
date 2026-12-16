@@ -25,14 +25,18 @@ If you want a full discussion of the philosophy and design of `blunderbuss`, rea
 
 ## Usage
 
-Install using `cargo`, `homebrew`, or an installer script set up by [`cargo-dist`](https://axodotdev.github.io/cargo-dist/book/installers/shell.html):
+Install using `cargo`, `homebrew`, an installer script set up by [`cargo-dist`](https://axodotdev.github.io/cargo-dist/book/installers/shell.html), or any other method listed [on the releases page](https://github.com/unbreaking-lab/blunderbuss/releases):
 
 ```sh
 cargo binstall blunderbuss # if you have it
+```
+```sh
 cargo install blunderbuss
-
-brew install blunderbuss
-
+```
+```sh
+brew install unbreaking-lab/tap/blunderbuss
+```
+```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/unbreaking-lab/blunderbuss/releases/latest/download/blunderbuss-installer.sh | sh
 ```
 
