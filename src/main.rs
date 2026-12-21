@@ -109,7 +109,7 @@ async fn create_new_chat(
 	let (
 		parser::RawParams {
 			tools: instruction_tools, model, maxturns, min_retry_delay, max_retry_delay, max_retry_times,
-			allow: _, disallow: _, check: check_command, ready: ready_command,
+			allow, deny, check: check_command, ready: ready_command,
 		},
 		text,
 	) = parser::parse_instructions(&instructions)
@@ -137,8 +137,7 @@ async fn create_new_chat(
 		.or(default_max_retry_delay)
 		.unwrap_or(DEFAULT_MAX_DELAY);
 
-	// TODO add allow and disallow
-	let path_env = utils::PathEnv::new()?;
+	let path_env = utils::PathEnv::new(".", allow.unwrap_or_default(), deny.unwrap_or_default())?;
 
 	let (shell_tools, chat_shell_tools) = default_tools.unwrap_or_default().into_iter().chain(instruction_tools.unwrap_or_default().into_iter())
 		.map(|m| tools::tool_general_shell(m))
@@ -284,7 +283,7 @@ async fn chat_loop() -> anyhow::Result<()> {
 		// something fancy in the future would be to divide up the tools by the things they could effect (files, whatever)
 		// however that's easier said than done, since the tools the user specifies could mess things up
 		for tool_call in tool_calls.into_iter() {
-			let output = tools::run_tool(&tool_call, p.check_command.as_deref(), &p.shell_tools, &p.path_env).await;
+			let output = tools::run_tool(&tool_call, p.check_command.as_deref(), &p.shell_tools, &mut p.path_env).await;
 
 			let tool_response = genai::chat::ToolResponse::from_tool_call(&tool_call, output.to_string());
 			tool_responses.push(tool_response);

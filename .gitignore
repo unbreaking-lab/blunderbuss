@@ -1,3 +1,6 @@
 /target
 
 *.local.*
+
+!trying.stuff
+trying.stuff

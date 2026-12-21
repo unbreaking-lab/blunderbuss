@@ -16,10 +16,8 @@ pub struct RawParams {
 	pub min_retry_delay: Option<u64>,
 	pub max_retry_delay: Option<u64>,
 	pub tools: Option<Vec<String>>,
-	#[allow(dead_code)]
 	pub allow: Option<Vec<PermGlob>>,
-	#[allow(dead_code)]
-	pub disallow: Option<Vec<PermGlob>>,
+	pub deny: Option<Vec<PermGlob>>,
 	pub check: Option<String>,
 	pub ready: Option<String>,
 }
@@ -103,7 +101,7 @@ fn basic_examples() {
 	assert!(raw_params.tools.is_none());
 	assert!(raw_params.model.is_none());
 	assert!(raw_params.allow.is_none());
-	assert!(raw_params.disallow.is_none());
+	assert!(raw_params.deny.is_none());
 	assert!(raw_params.maxturns.is_none());
 	assert!(raw_params.max_retry_times.is_none());
 	assert!(raw_params.min_retry_delay.is_none());
@@ -126,7 +124,7 @@ tools:
 - git ls
 allow:
 - write .env.example
-disallow:
+deny:
 - read *.env
 check: cargo check
 # this comment is stripped
@@ -145,7 +143,7 @@ some: misleading things
 	assert_eq!(raw_params.tools.unwrap(), vec!["ls -al", "git ls"]);
 	assert_eq!(raw_params.model.as_deref(), Some("gemma"));
 	assert_eq!(raw_params.allow.unwrap(), vec![PermGlob { kind: PermKind::Write, glob: ".env.example".into() }]);
-	assert_eq!(raw_params.disallow.unwrap(), vec![PermGlob { kind: PermKind::Read, glob: "*.env".into() }]);
+	assert_eq!(raw_params.deny.unwrap(), vec![PermGlob { kind: PermKind::Read, glob: "*.env".into() }]);
 	assert_eq!(raw_params.maxturns, Some(5));
 	assert_eq!(raw_params.max_retry_times, Some(5));
 	assert_eq!(raw_params.min_retry_delay, Some(5));

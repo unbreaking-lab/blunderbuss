@@ -31,6 +31,7 @@ http = "1.5"
 inquire = "0.9"
 schemars = "1.2"
 backon = { version = "1.6", default-features = false, features = ["tokio-sleep"] }
+grep = "0.3"
 ignore = "0.4"
 async-result-ext = "0.1"
 futures = "0.3"
@@ -41,6 +42,7 @@ nom-language = "0.1"
 gray_matter = "0.3"
 shlex = "2.0"
 twox-hash = { version = "2.1", default-features = false, features = ["xxhash3_128"] }
+tempfile = "3.27.0"
 
 # The profile that 'dist' will build with
 [profile.dist]

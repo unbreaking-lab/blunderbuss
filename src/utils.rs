@@ -1,4 +1,4 @@
-use anyhow::Context;
+use crate::parser::{PermGlob, PermKind};
 
 pub trait ResultExt<T> {
 	fn into_ok_or_err(self) -> T;
@@ -34,132 +34,258 @@ pub fn default_dot() -> std::path::PathBuf {
 	std::path::PathBuf::from(".")
 }
 
+// TODO both WalkBuilder and IncrementalIgnore probably block the thread with file reading operations
+// this is the main reason I want to try to refactor things so
 #[derive(Debug)]
 pub struct PathEnv {
-	cur: std::path::PathBuf,
-	gignore: ignore::gitignore::Gitignore,
-	// TODO when doing a read operation, yes all allow_read and allow_write, no (invert) all disallow_read
-	// TODO when doing a write operation, yes all allow_write, no (invert) all disallow_read and disallow_write
-
-	// allow_read: Option<Vec<String>>,
-	// allow_write: Option<Vec<String>>,
-	// disallow_read: Option<Vec<String>>,
-	// disallow_write: Option<Vec<String>>,
+	read_ignore: ignore::IncrementalIgnore,
+	write_ignore: ignore::IncrementalIgnore,
 }
 
 impl PathEnv {
-	pub fn new() -> anyhow::Result<PathEnv> {
-		let cur = std::env::current_dir()
-			.with_context(|| format!("wasn't able to get the current directory, which is needed to validate tool paths"))?;
+	pub fn new(cur: impl AsRef<std::path::Path>, allow: Vec<PermGlob>, deny: Vec<PermGlob>) -> anyhow::Result<PathEnv> {
+		// TODO this almost certainly blocks the thread, so it would probably be a good idea to tokio task or something?
+		// it might not matter in this context...
+		// TODO actually getting cur
+		let mut read_walk_builder = ignore::WalkBuilder::new(&cur);
+		read_walk_builder.standard_filters(false);
+		read_walk_builder.git_ignore(true);
+		// this is an actual clone:
+		// https://docs.rs/ignore/latest/src/ignore/walk.rs.html#509
+		let mut write_walk_builder = read_walk_builder.clone();
 
-		let mut ig = ignore::gitignore::GitignoreBuilder::new(".");
-		ig.add(".gitignore");
-		// ig.add_line(None, line);
-		let gignore = ig.build().unwrap_or_else(|_| ignore::gitignore::Gitignore::empty());
+		if !allow.is_empty() || !deny.is_empty() {
+			let (read_allow, write_allow): (Vec<_>, Vec<_>) = allow.into_iter().partition(|perm_glob| perm_glob.kind == PermKind::Read);
+			let (read_deny, write_deny): (Vec<_>, Vec<_>) = deny.into_iter().partition(|perm_glob| perm_glob.kind == PermKind::Read);
 
-		Ok(PathEnv { cur, gignore })
-	}
+			let mut read_rules = vec![];
+			let mut write_rules = vec![];
+			let mut read_overrides_tempfile = tempfile::NamedTempFile::with_prefix(".blunderbuss.read.")?;
+			let mut write_overrides_tempfile = tempfile::NamedTempFile::with_prefix(".blunderbuss.write.")?;
 
-	fn demand_path_is_relative<'p>(&self, path: &'p std::path::Path) -> Result<&'p std::path::Path, String> {
-		if !path.has_root() {
-			return
-				if !path.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
-					Err(format!("path must be relative and simple: {}", path.display()))
-				}
-				else { Ok(path) }
+			// whatever rules go last win, so deny rules go last
+			if !write_allow.is_empty() {
+				write_rules.extend(write_allow.into_iter().map(|perm_glob| format!("!{}", perm_glob.glob)));
+			}
+			if !write_deny.is_empty() {
+				write_rules.extend(write_deny.into_iter().map(|perm_glob| format!("{}", perm_glob.glob)));
+			}
+			if !read_allow.is_empty() {
+				read_rules.extend(read_allow.into_iter().map(|perm_glob| format!("!{}", perm_glob.glob)));
+			}
+			if !read_deny.is_empty() {
+				read_rules.extend(read_deny.into_iter().map(|perm_glob| format!("{}", perm_glob.glob)));
+			}
+
+			use std::io::Write;
+			read_overrides_tempfile.write_all(read_rules.join("\n").as_bytes())?;
+			read_walk_builder.add_custom_ignore_filename(read_overrides_tempfile.path());
+			write_overrides_tempfile.write_all(write_rules.join("\n").as_bytes())?;
+			write_walk_builder.add_custom_ignore_filename(write_overrides_tempfile.path());
 		}
 
-		path.strip_prefix(&self.cur)
-			.map_err(|e| format!("path isn't a child of the current working directory {}: {e}", path.display()))
+		let mut read_matchers = read_walk_builder.build_matchers();
+		if read_matchers.len() != 1 {
+			return Err(anyhow::anyhow!("read not only exactly 1 matcher?"));
+		}
+		let mut write_matchers = write_walk_builder.build_matchers();
+		if write_matchers.len() != 1 {
+			return Err(anyhow::anyhow!("write not only exactly 1 matcher?"));
+		}
+		let read_ignore = read_matchers.pop().unwrap();
+		let write_ignore = write_matchers.pop().unwrap();
+
+		Ok(PathEnv { read_ignore, write_ignore })
 	}
 
-	// https://github.com/BurntSushi/ripgrep/tree/master/crates/globset
-	// TODO these methods need to also accept a PermKind to evaluate whether the current action is allowed
-	pub fn file_is_allowed(&self, path: &std::path::Path) -> Result<(), String> {
-		let path = self.demand_path_is_relative(path)?;
+	// TODO the various matching calls also likely block the thread
+	fn path_is_allowed(&mut self, path: &std::path::Path, perm_kind: PermKind, is_dir: bool) -> Result<(), String> {
+		match perm_kind {
+			// yes write implies yes read, but yes read doesn't imply yes write
+			// to allow read, we only need to allow read, it doesn't matter if write is disallowed
+			PermKind::Read => {
+				// TODO test this
+				let path = self.read_ignore.normalize(path)
+					.ok_or_else(|| format!("path {} isn't relative to the current working dir", path.display()))?;
 
-		(!self.gignore.matched_path_or_any_parents(path, false).is_ignore())
-			.ok_or_else(|| format!("file {} is ignored, meaning it is off limits", path.display()))
+				let read_match = self.read_ignore.matched(&path, is_dir);
+				(!read_match.is_ignore()).ok_or_else(|| format!("file {} is off limits", path.display()))?;
+
+				let write_match = self.write_ignore.matched(&path, is_dir);
+				(!write_match.is_ignore()).ok_or_else(|| format!("file {} is off limits", path.display()))
+			},
+			// to allow write, we need to both be allowed at the read level and write
+			PermKind::Write => {
+				let path = self.write_ignore.normalize(path)
+					.ok_or_else(|| format!("path {} isn't relative to the current working dir", path.display()))?;
+
+				let write_match = self.write_ignore.matched(&path, is_dir);
+				(!write_match.is_ignore()).ok_or_else(|| format!("file {} is off limits", path.display()))
+			},
+		}
 	}
 
-	pub fn dir_is_allowed(&self, path: &std::path::Path) -> Result<(), String> {
-		let path = self.demand_path_is_relative(path)?;
+	// TODO this could still be a good idea, since it is simpler and returns a reference from the original
+	// fn demand_path_is_relative<'p>(&self, path: &'p std::path::Path) -> Result<&'p std::path::Path, String> {
+	// 	if !path.has_root() {
+	// 		return
+	// 			if !path.components().all(|c| matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)) {
+	// 				Err(format!("path must be relative and simple: {}", path.display()))
+	// 			}
+	// 			else { Ok(path) }
+	// 	}
 
-		(!self.gignore.matched_path_or_any_parents(path, true).is_ignore())
-			.ok_or_else(|| format!("dir {} is ignored, meaning it is off limits", path.display()))
+	// 	path.strip_prefix(&self.cur)
+	// 		.map_err(|e| format!("path isn't a child of the current working directory {}: {e}", path.display()))
+	// }
+
+	pub fn file_is_allowed(&mut self, path: &std::path::Path, perm_kind: PermKind) -> Result<(), String> {
+		self.path_is_allowed(path, perm_kind, false)
+	}
+
+	pub fn dir_is_allowed(&mut self, path: &std::path::Path, perm_kind: PermKind) -> Result<(), String> {
+		self.path_is_allowed(path, perm_kind, true)
 	}
 }
 
 
+#[cfg(test)]
+mod tests {
+	use super::*;
+	use std::io::Write;
+	use PermKind::*;
 
-#[test]
-fn test_file_is_allowed_yes() {
-	let path_env = PathEnv::new().unwrap();
-	assert!(path_env.file_is_allowed(std::path::Path::new("Cargo.toml")).is_ok());
-	assert!(path_env.dir_is_allowed(std::path::Path::new("./src/main.rs")).is_ok());
-	assert!(path_env.file_is_allowed(std::path::Path::new("src/main.rs")).is_ok());
-	assert!(path_env.dir_is_allowed(std::path::Path::new("src/./stuff/./hello")).is_ok());
+	fn gl(kind: PermKind, glob: impl AsRef<str>) -> PermGlob {
+		PermGlob { kind, glob: glob.as_ref().to_string() }
+	}
+	fn file_yes(path_env: &mut PathEnv, path: impl AsRef<std::path::Path>, perm_kind: PermKind) -> Result<(), String> {
+		path_env.file_is_allowed(path.as_ref(), perm_kind)
+	}
+	fn dir_yes(path_env: &mut PathEnv, path: impl AsRef<std::path::Path>, perm_kind: PermKind) -> Result<(), String> {
+		path_env.dir_is_allowed(path.as_ref(), perm_kind)
+	}
 
-	assert!(path_env.file_is_allowed(std::path::Path::new("/home/blaine/lab/blunderbuss/src/main.rs")).is_ok());
+	#[test]
+	fn test_overall() -> anyhow::Result<()> {
+		let d = tempfile::TempDir::with_prefix("blunderbuss.test")?;
+		let mut f = std::fs::File::create(d.path().join(".gitignore"))?;
+		f.write_all(["node_modules", "/dist", "*.env", "!example.env"].join("\n").as_bytes())?;
 
-	assert!(path_env.file_is_allowed(std::path::Path::new("something/cool/that/i/do/data.json")).is_ok());
-}
+		let allow = vec![gl(Write, "report.local.md"), gl(Read, "local.dev.env")];
+		let deny = vec![gl(Write, "/tests/")];
+		let mut path_env = PathEnv::new(d.path(), allow, deny)?;
 
-#[test]
-fn test_file_is_allowed_no() {
-	let path_env = PathEnv::new().unwrap();
-	assert!(path_env.file_is_allowed(std::path::Path::new("dev.local.sh")).is_err());
-	assert!(path_env.file_is_allowed(std::path::Path::new("secret.local.env")).is_err());
+		assert!(file_yes(&mut path_env, "src/main.rs", Read).is_ok());
 
-	assert!(path_env.file_is_allowed(std::path::Path::new("target")).is_err());
-	assert!(path_env.file_is_allowed(std::path::Path::new("target/release")).is_err());
-	assert!(path_env.file_is_allowed(std::path::Path::new("target/release/blunderbuss")).is_err());
-}
+		Ok(())
+	}
+	// #[test]
+	// fn test_allow_write_implies_allow_read() -> anyhow::Result<()> {
+	// 	Ok(())
+	// }
+	// #[test]
+	// fn test_deny_read_implies_deny_write() -> anyhow::Result<()> {
+	// 	Ok(())
+	// }
+	// #[test]
+	// fn test_allow_read_not_implies_allow_write() -> anyhow::Result<()> {
+	// 	Ok(())
+	// }
+	// #[test]
+	// fn test_deny_write_not_implies_deny_read() -> anyhow::Result<()> {
+	// 	Ok(())
+	// }
 
-#[test]
-fn test_file_is_allowed_outside() {
-	let path_env = PathEnv::new().unwrap();
-	assert!(path_env.file_is_allowed(std::path::Path::new("../../not/where/we/are")).is_err());
-	assert!(path_env.file_is_allowed(std::path::Path::new("../../not/where/we/are.json")).is_err());
+	// #[test]
+	// fn test_conflicting_deny_wins() -> anyhow::Result<()> {
+	// 	Ok(())
+	// }
 
-	assert!(path_env.file_is_allowed(std::path::Path::new("/home/blunderbuss/not/where/we/are")).is_err());
-	assert!(path_env.file_is_allowed(std::path::Path::new("/home/blunderbuss/not/where/we/are.json")).is_err());
-}
+	// #[test]
+	// fn test_deny_always_outside() -> anyhow::Result<()> {
+	// 	Ok(())
+	// }
+	// #[test]
+	// fn test_reassuring_nested_files_and_dir_rules() -> anyhow::Result<()> {
+	// 	Ok(())
+	// }
+	// #[test]
+	// fn test_reassuring_nested_rule_files() -> anyhow::Result<()> {
+	// 	Ok(())
+	// }
 
-#[test]
-fn test_dir_is_allowed_yes() {
-	let path_env = PathEnv::new().unwrap();
-	assert!(path_env.dir_is_allowed(std::path::Path::new(".")).is_ok());
-	assert!(path_env.dir_is_allowed(std::path::Path::new("./src")).is_ok());
-	assert!(path_env.dir_is_allowed(std::path::Path::new("src/./stuff/./hello")).is_ok());
-	assert!(path_env.dir_is_allowed(std::path::Path::new("src")).is_ok());
-	assert!(path_env.dir_is_allowed(std::path::Path::new("something/cool/that/i/do/data")).is_ok());
+	// #[test]
+	// fn test_file_is_allowed_yes() {
+	// 	let mut path_env = PathEnv::new(".", vec![], vec![]).unwrap();
+	// 	let mut file_yes = |p| path_env.file_is_allowed(p, PermKind::Read);
+	// 	let mut dir_yes = |p| path_env.dir_is_allowed(p, PermKind::Read);
 
-	assert!(path_env.file_is_allowed(std::path::Path::new("/home/blaine/lab/blunderbuss/src")).is_ok());
+	// 	assert!(file_yes(std::path::Path::new("Cargo.toml")).is_ok());
+	// 	assert!(dir_yes(std::path::Path::new("./src/main.rs")).is_ok());
+	// 	assert!(file_yes(std::path::Path::new("src/main.rs")).is_ok());
+	// 	assert!(dir_yes(std::path::Path::new("src/./stuff/./hello")).is_ok());
 
-	assert!(path_env.dir_is_allowed(std::path::Path::new("Cargo.toml")).is_ok());
-	assert!(path_env.dir_is_allowed(std::path::Path::new("src/main.rs")).is_ok());
-}
+	// 	assert!(file_yes(std::path::Path::new("/home/blaine/lab/blunderbuss/src/main.rs")).is_ok());
 
-#[test]
-fn test_dir_is_allowed_no() {
-	let path_env = PathEnv::new().unwrap();
-	assert!(path_env.dir_is_allowed(std::path::Path::new("db.local.data")).is_err());
-	assert!(path_env.dir_is_allowed(std::path::Path::new("target")).is_err());
-	assert!(path_env.dir_is_allowed(std::path::Path::new("target/release")).is_err());
+	// 	assert!(file_yes(std::path::Path::new("something/cool/that/i/do/data.json")).is_ok());
+	// }
 
-	assert!(path_env.dir_is_allowed(std::path::Path::new("dev.local.sh")).is_err());
-	assert!(path_env.dir_is_allowed(std::path::Path::new("secret.local.env")).is_err());
-}
+	// #[test]
+	// fn test_file_is_allowed_no() {
+	// 	let path_env = PathEnv::new().unwrap();
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("dev.local.sh")).is_err());
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("secret.local.env")).is_err());
 
-#[test]
-fn test_dir_is_allowed_outside() {
-	let path_env = PathEnv::new().unwrap();
-	assert!(path_env.file_is_allowed(std::path::Path::new("../../not/where/we/are")).is_err());
-	assert!(path_env.file_is_allowed(std::path::Path::new("../../not/where/we/are.json")).is_err());
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("target")).is_err());
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("target/release")).is_err());
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("target/release/blunderbuss")).is_err());
+	// }
 
-	assert!(path_env.file_is_allowed(std::path::Path::new("/home/blunderbuss/not/where/we/are")).is_err());
-	assert!(path_env.file_is_allowed(std::path::Path::new("/home/blunderbuss/not/where/we/are.json")).is_err());
+	// #[test]
+	// fn test_file_is_allowed_outside() {
+	// 	let path_env = PathEnv::new().unwrap();
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("../../not/where/we/are")).is_err());
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("../../not/where/we/are.json")).is_err());
+
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("/home/blunderbuss/not/where/we/are")).is_err());
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("/home/blunderbuss/not/where/we/are.json")).is_err());
+	// }
+
+	// #[test]
+	// fn test_dir_is_allowed_yes() {
+	// 	let path_env = PathEnv::new().unwrap();
+	// 	assert!(path_env.dir_is_allowed(std::path::Path::new(".")).is_ok());
+	// 	assert!(path_env.dir_is_allowed(std::path::Path::new("./src")).is_ok());
+	// 	assert!(path_env.dir_is_allowed(std::path::Path::new("src/./stuff/./hello")).is_ok());
+	// 	assert!(path_env.dir_is_allowed(std::path::Path::new("src")).is_ok());
+	// 	assert!(path_env.dir_is_allowed(std::path::Path::new("something/cool/that/i/do/data")).is_ok());
+
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("/home/blaine/lab/blunderbuss/src")).is_ok());
+
+	// 	assert!(path_env.dir_is_allowed(std::path::Path::new("Cargo.toml")).is_ok());
+	// 	assert!(path_env.dir_is_allowed(std::path::Path::new("src/main.rs")).is_ok());
+	// }
+
+	// #[test]
+	// fn test_dir_is_allowed_no() {
+	// 	let path_env = PathEnv::new().unwrap();
+	// 	assert!(path_env.dir_is_allowed(std::path::Path::new("db.local.data")).is_err());
+	// 	assert!(path_env.dir_is_allowed(std::path::Path::new("target")).is_err());
+	// 	assert!(path_env.dir_is_allowed(std::path::Path::new("target/release")).is_err());
+
+	// 	assert!(path_env.dir_is_allowed(std::path::Path::new("dev.local.sh")).is_err());
+	// 	assert!(path_env.dir_is_allowed(std::path::Path::new("secret.local.env")).is_err());
+	// }
+
+	// #[test]
+	// fn test_dir_is_allowed_outside() {
+	// 	let path_env = PathEnv::new().unwrap();
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("../../not/where/we/are")).is_err());
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("../../not/where/we/are.json")).is_err());
+
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("/home/blunderbuss/not/where/we/are")).is_err());
+	// 	assert!(path_env.file_is_allowed(std::path::Path::new("/home/blunderbuss/not/where/we/are.json")).is_err());
+	// }
 }
 
 

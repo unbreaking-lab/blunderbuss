@@ -1,12 +1,12 @@
-use std::collections::HashMap;
+use std::{collections::HashMap};
 
-use crate::{JsonResult, utils::{self, PathEnv, ResultExt}};
+use crate::{JsonResult, utils::{self, PathEnv, ResultExt}, parser::PermKind};
 
 pub async fn run_tool(
 	tool_call: &genai::chat::ToolCall,
 	check_command: Option<&str>,
 	shell_tools: &HashMap<String, ShellTool>,
-	path_env: &utils::PathEnv,
+	path_env: &mut utils::PathEnv,
 ) -> serde_json::Value {
 	let raw_args = tool_call.fn_arguments.clone();
 
@@ -61,8 +61,8 @@ pub async fn run_tool(
 }
 
 async fn run_serde_tool<'e, T: for<'a> serde::Deserialize<'a>, O: Future<Output=JsonResult>>(
-	raw_args: serde_json::Value, path_env: &'e utils::PathEnv,
-	run_fn: impl FnOnce(&'e PathEnv, T) -> O, inspect_fn: impl Fn(&'_ T) -> (),
+	raw_args: serde_json::Value, path_env: &'e mut utils::PathEnv,
+	run_fn: impl FnOnce(&'e mut PathEnv, T) -> O, inspect_fn: impl Fn(&'_ T) -> (),
 ) -> serde_json::Value {
 	use async_result_ext::AsyncResultExt;
 	serde_json::from_value::<T>(raw_args).map_err(utils::json_err)
@@ -193,9 +193,6 @@ struct GrepArgs {
 	/// the pattern to grep for
 	pattern: String,
 }
-// TODO should just allow a pipe through to raw grep itself, with some sanitization to ensure the allow/disallow rules are followed
-// we can make this safe by putting the shlexed args it gives us *before* the ones we supply manually, since ripgrep says that the *last* instance of a flag wins
-// the only tricky thing is that there are flag versions of pattern... so I suppose instructions will have to be given to ensure it always gives a normal pattern
 pub fn tool_grep() -> genai::chat::Tool {
 	let mut schema = schemars::schema_for!(GrepArgs).to_value();
 	remove_schema_title(&mut schema);
@@ -204,11 +201,14 @@ pub fn tool_grep() -> genai::chat::Tool {
 		.with_description("grep recursively through `dir` to find `pattern`, using ripgrep")
 		.with_schema(schema)
 }
-async fn run_grep(path_env: &utils::PathEnv, GrepArgs { dir, pattern }: GrepArgs) -> JsonResult {
-	path_env.dir_is_allowed(&dir)?;
+// TODO refactor to use the grep crate, thereby making blunderbuss have no external shell dependencies,
+// and allowing fine grained permissioning that can't be overridden by the llm
+async fn run_grep(path_env: &mut utils::PathEnv, GrepArgs { dir, pattern }: GrepArgs) -> JsonResult {
+	// this dir check is just to shortcircuit a command that clearly isn't allowed,
+	// rather than return no results or something
+	path_env.dir_is_allowed(&dir, PermKind::Read)?;
 
 	const MAX_MATCHES: usize = 200;
-
 	let output = tokio::process::Command::new("rg")
 		.args(["--line-number", "--no-heading", "--color", "never", "--max-count", "200", "--", &pattern])
 		.arg(&dir.as_os_str())
@@ -265,8 +265,8 @@ pub fn tool_read_file() -> genai::chat::Tool {
 		// maybe using `starting_from` or `ending_at` to limit how much is read
 		.with_schema(schema)
 }
-async fn run_read_file(path_env: &utils::PathEnv, ReadFileArgs { file }: ReadFileArgs) -> JsonResult {
-	path_env.file_is_allowed(&file)?;
+async fn run_read_file(path_env: &mut utils::PathEnv, ReadFileArgs { file }: ReadFileArgs) -> JsonResult {
+	path_env.file_is_allowed(&file, PermKind::Read)?;
 
 	let contents = tokio::fs::read_to_string(&file)
 		.await.map_err(|e| format!("unable to read file {}: {e}", file.display()))?;
@@ -289,8 +289,8 @@ pub fn tool_write_file() -> genai::chat::Tool {
 	genai::chat::Tool::new("write_file")
 		.with_schema(schema)
 }
-async fn run_write_file(path_env: &utils::PathEnv, WriteFileArgs { file, contents }: WriteFileArgs) -> JsonResult {
-	path_env.file_is_allowed(&file)?;
+async fn run_write_file(path_env: &mut utils::PathEnv, WriteFileArgs { file, contents }: WriteFileArgs) -> JsonResult {
+	path_env.file_is_allowed(&file, PermKind::Write)?;
 
 	// TODO figure out whether it matters that this parent might in fact be the parent of cwd
 	if let Some(parent) = file.parent() {
@@ -324,8 +324,8 @@ pub fn tool_replace_span() -> genai::chat::Tool {
 		.with_description("in `file` replace all instances of `prev_span` with `next_span`")
 		.with_schema(schema)
 }
-async fn run_replace_span(path_env: &utils::PathEnv, ReplaceSpanArgs { file, prev_span, next_span }: ReplaceSpanArgs) -> JsonResult {
-	path_env.file_is_allowed(&file)?;
+async fn run_replace_span(path_env: &mut utils::PathEnv, ReplaceSpanArgs { file, prev_span, next_span }: ReplaceSpanArgs) -> JsonResult {
+	path_env.file_is_allowed(&file, PermKind::Write)?;
 
 	if prev_span.is_empty() {
 		return Err(format!("prev_span must not be empty"));
@@ -369,10 +369,10 @@ pub fn tool_replace_section() -> genai::chat::Tool {
 		.with_schema(schema)
 }
 async fn run_replace_section(
-	path_env: &utils::PathEnv,
+	path_env: &mut utils::PathEnv,
 	ReplaceSectionArgs { file, begin_anchor, replacement_text, end_anchor }: ReplaceSectionArgs,
 ) -> JsonResult {
-	path_env.file_is_allowed(&file)?;
+	path_env.file_is_allowed(&file, PermKind::Write)?;
 
 	if begin_anchor.is_empty() || end_anchor.is_empty() {
 		return Err(format!("begin_anchor and end_anchor must not be empty"));
@@ -466,3 +466,262 @@ stuff  that
 ";
 	assert_eq!(do_replace_section(content, begin_anchor, replacement_text, end_anchor).unwrap(), expected);
 }
+
+
+
+
+// fn basic_grep(
+// 	root: &std::path::PathBuf, pattern: &str
+// ) -> anyhow::Result<Vec<(std::path::PathBuf, u64, String)>> {
+// 	let matcher = grep::regex::RegexMatcherBuilder::new()
+// 		.case_smart(true)
+// 		.build(pattern)?;
+
+// 	// The builder defaults already respect: .gitignore, .ignore,
+// 	// .git/info/exclude, your global gitignore, ignore files in parent
+// 	// directories, and it skips hidden files.
+// 	let mut wb = ignore::WalkBuilder::new(root);
+
+// 	// --- extra rule sources, delete what you don't want ---
+
+// 	// A gitignore-syntax file from anywhere on disk (lowest precedence).
+// 	wb.add_ignore("/etc/mytool/builtin.ignore");
+
+// 	// A per-directory file found during the crawl, like ripgrep's .rgignore
+// 	// (higher precedence than .ignore files).
+// 	wb.add_custom_ignore_filename(".mytoolignore");
+
+// 	// Globs checked before all ignore files: "!x" force-skips, "x" whitelists
+// 	// even if some gitignore would have excluded it.
+// 	let mut ob = ignore::overrides::OverrideBuilder::new(root);
+// 	ob.add("!target")?;
+// 	ob.add("!*.lock")?;
+// 	let ob = ob.build()?;
+// 	// ob.matched(path, is_dir)
+// 	wb.overrides(ob);
+
+// 	// One searcher for the whole run: it owns the reusable line buffer.
+// 	let mut searcher = grep::searcher::Searcher::new();
+// 	let mut matches = Vec::new();
+
+// 	for entry in wb.build() {
+// 		let entry = entry?; // walk errors (permissions, loops) surface here
+// 		if !entry.file_type().map_or(false, |ft| ft.is_file()) {
+// 			continue;
+// 		}
+// 		let path = entry.path().to_path_buf();
+
+// 		// search_path handles mmap and quits on binary (NUL) data for you.
+// 		searcher.search_path(
+// 			&matcher,
+// 			&path,
+// 			// Line number + &str for matching lines; non-UTF-8 lines skipped.
+// 			grep::searcher::sinks::UTF8(|lnum, line| {
+// 				matches.push((
+// 					path.clone(),
+// 					lnum,
+// 					line.trim_end_matches(['\n', '\r']).to_string(),
+// 				));
+// 				Ok(true)
+// 			}),
+// 		)?; // per-file search errors (I/O, invalid UTF-16, ...) surface here
+// 	}
+
+// 	Ok(matches)
+// }
+
+
+// /// One hit: (file, 1-based line number, line text without the terminator).
+// pub type Match = (std::path::PathBuf, grep::searcher::LineNumber, String);
+
+// pub struct Finder {
+// 	pub pattern: String,
+// 	/// gitignore-syntax rule files loaded from any source you like.
+// 	pub extra_ignore_files: Vec<std::path::PathBuf>,
+// 	/// Highest-precedence globs; a leading '!' force-skips a path.
+// 	pub override_globs: Vec<String>,
+// 	/// Per-directory file treated like .gitignore, e.g. ".mytoolignore".
+// 	pub custom_ignore_filename: Option<String>,
+// 	/// 0 = one thread per logical CPU (the default).
+// 	pub threads: usize,
+// }
+
+// impl Finder {
+// 	pub fn search(self, roots: &[std::path::PathBuf]) -> anyhow::Result<impl Iterator<Item = Match>> {
+// 		let matcher = grep::regex::RegexMatcherBuilder::new()
+// 			.case_smart(true) // uppercase in pattern => case sensitive, like ripgrep
+// 			.build(&self.pattern)?;
+
+// 		let mut wb = ignore::WalkBuilder::new(&roots[0]);
+// 		for root in &roots[1..] {
+// 			wb.add(root);
+// 		}
+// 		// Rule sources, from where the walker itself already handles defaults:
+// 		//   .ignore, .gitignore, .git/info/exclude, global gitignore, parents.
+// 		// Hidden files/dirs and parent-dir ignore files are respected by default.
+// 		for file in &self.extra_ignore_files {
+// 			wb.add_ignore(file); // lowest precedence of all ignore-file sources
+// 		}
+// 		if let Some(name) = &self.custom_ignore_filename {
+// 			wb.add_custom_ignore_filename(name); // higher precedence than .ignore files
+// 		}
+// 		if !self.override_globs.is_empty() {
+// 			let mut ob = ignore::overrides::OverrideBuilder::new(&roots[0]);
+// 			for glob in &self.override_globs {
+// 				ob.add(glob)?;
+// 			}
+// 			wb.overrides(ob.build()?); // checked before ALL ignore files
+// 		}
+// 		wb.threads(self.threads);
+// 		wb.max_filesize(Some(16 * 1024 * 1024)); // skip monster files cheaply
+
+// 		let (tx, rx) = std::sync::mpsc::channel::<Match>();
+// 		let walker = wb.build_parallel();
+
+// 		// Run the walk on a helper thread so search() can return an iterator.
+// 		std::thread::spawn(move || {
+// 			let tx = tx; // moved ownership; dropped when this thread body ends
+// 			walker.run(|| {
+// 				// Called once per worker thread: one Searcher each, because it
+// 				// owns the reusable line buffer and per-file scratch state.
+// 				let searcher = grep::searcher::SearcherBuilder::new()
+// 					.line_number(true) // default, but the tuple needs it
+// 					.build(); // binary-quit on NUL + mmap are the defaults too
+// 				Box::new(Visitor {
+// 					matcher: matcher.clone(),
+// 					searcher,
+// 					tx: tx.clone(),
+// 				})
+// 			});
+// 			// tx drops here -> channel closes -> consumer's iterator ends.
+// 		});
+
+// 		Ok(rx.into_iter())
+// 	}
+// }
+
+// struct Visitor {
+// 	matcher: grep::regex::RegexMatcher,
+// 	searcher: grep::searcher::Searcher,
+// 	tx: std::sync::mpsc::Sender<Match>,
+// }
+
+// impl ignore::ParallelVisitor for Visitor {
+// 	fn visit(&mut self, entry: Result<ignore::DirEntry, ignore::Error>) -> ignore::WalkState {
+// 		let entry = match entry {
+// 			Ok(e) => e,
+// 			Err(err) => {
+// 				eprintln!("walk error: {err}");
+// 				return ignore::WalkState::Skip;
+// 			}
+// 		};
+// 		if !entry.file_type().map_or(false, |ft| ft.is_file()) {
+// 			return ignore::WalkState::Skip;
+// 		}
+
+// 		let path = entry.path().to_path_buf();
+// 		let tx = self.tx.clone();
+
+// 		// search_path: opens the file and uses a memory map when possible,
+// 		// and quits early on binary data (NUL byte) by default.
+// 		let result = self.searcher.search_path(
+// 			&self.matcher,
+// 			&path,
+// 			// The UTF8 sink: line number + line as &str; non-UTF-8 lines
+// 			// are skipped silently.
+// 			grep::searcher::sinks::UTF8(|lnum, line| {
+// 				tx.send((
+// 					path.clone(),
+// 					lnum,
+// 					line.trim_end_matches(['\n', '\r']).to_string(),
+// 				))
+// 				.map(|_| true)
+// 				.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+// 				// Returning false stops searching this file — happens if the
+// 				// consumer dropped the iterator early.
+// 			}),
+// 		);
+// 		if let Err(err) = result {
+// 			eprintln!("{}: {}", path.display(), err);
+// 		}
+// 	}
+// }
+
+
+
+
+
+// fn basic_grep(
+// 	search_pattern: &String,
+// 	search_dir: &String,
+// ) -> anyhow::Result<Vec<(std::path::PathBuf, usize, String)>> {
+// 	use anyhow::Context;
+
+// 	// RegexMatcher is Send + Sync, so share one across all worker threads.
+// 	// It's built on regex-automata, so literal/prefilter optimizations
+// 	// (the bulk of ripgrep's regex speed) come for free.
+// 	let matcher = grep::regex::RegexMatcherBuilder::new()
+// 		.case_insensitive(false)
+// 		.build(search_pattern.as_str())
+// 		.with_context(|| format!("bad pattern: {search_pattern}"))?;
+
+// 	// Rules from your own sources: highest precedence, beats every
+// 	// ignore file found on disk.
+// 	let mut overrides = ignore::overrides::OverrideBuilder::new(&search_dir);
+// 	//
+// 	overrides.add("logs.local.txt")?;
+
+
+// 	let overrides = overrides.build()?;
+
+// 	let mut walker = ignore::WalkBuilder::new(&search_dir);
+// 	walker
+// 		.hidden(false) // hidden files and directories, which I don't inherently want to be ignored, only gitignored things and the
+// 		.parents(true) // TODO this is more complicated, I don't think I want to do this, or I want to choose explicitly which directories count and how the git everything is navigated
+// 		.git_ignore(true) // .gitignore
+// 		.git_exclude(true) // .git/info/exclude
+// 		.git_global(true) // user's global gitignore
+// 		.ignore(true) // .ignore files, which I guess are just a tooling convention. seems reasonable to exclude!
+// 		.require_git(false) // honor .gitignore even outside a git repo, also TODO and have to think about it
+// 		.overrides(overrides)
+// 		// .threads(num_cpus::get())
+// 		;
+
+// 	walker.build_parallel().run(|| {
+// 		// Runs once per worker thread: build thread-local state here.
+// 		let mut searcher = grep::searcher::SearcherBuilder::new()
+// 			.line_number(true)
+// 			// Quit at the first NUL byte. This is what makes binary files
+// 			// cheap instead of slow and noisy — ripgrep uses exactly this.
+// 			.binary_detection(grep::searcher::BinaryDetection::quit(0))
+// 			.build();
+
+// 		Box::new(move |entry| {
+// 			let entry = match entry {
+// 				Ok(entry) => entry,
+// 				Err(err) => {
+// 					eprintln!("walk error: {err}");
+// 					return ignore::WalkState::Continue;
+// 				}
+// 			};
+// 			if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+// 				return ignore::WalkState::Continue;
+// 			}
+// 			let path = entry.path();
+// 			let result = searcher.search_path(
+// 				&matcher,
+// 				path,
+// 				grep::searcher::sinks::UTF8(|lnum, line| {
+// 					print!("{}:{lnum}:{line}", path.display());
+// 					Ok(true)
+// 				}),
+// 			);
+// 			if let Err(err) = result {
+// 				eprintln!("{}: {err}", path.display());
+// 			}
+// 			ignore::WalkState::Continue
+// 		})
+// 	});
+
+// 	Ok(())
+// }
